@@ -81,6 +81,9 @@ URLs
 .It Sx sourceforge
 .Li https://sourceforge.net/projects/ Ns ...
 URLs
+.It Sx wayback
+.Li https://web.archive.org/web/ Ns ...
+URLs
 .It Sx rsync
 .Li rsync://
 URLs and
@@ -435,6 +438,63 @@ times, 5 by default, when it fails with status 429 or 5xx, a network
 error or a bad checksum, as for
 .Sx archiveorg .
 .El
+.Ss wayback
+Mirrors what the Wayback Machine archived of a URL, or of everything under
+it, as one directory tree without the Wayback Machine's toolbar and
+rewritten links.
+.Ar source
+is a Wayback Machine URL such as
+.Li https://web.archive.org/web/*/https://www.example.com/docs/* .
+A trailing
+.Ql *
+on the archived URL takes every URL under it, and a leading
+.Ql *.
+on its host the whole domain.
+The part after
+.Li /web/
+limits the captures:
+.Ql *
+for all of them,
+.Ql 2003*
+for those of 2003,
+.Ql 2003-2005
+for a range.
+.Pp
+Only captures archived with status 200 are fetched, so redirects and
+error pages are left out, and so are directory listings sorted by a
+column, such as
+.Li /dir/?M=D .
+Of the captures of a URL, only those whose content differs from every
+capture already stored are kept.
+The files land in
+.Ar destdir Ns / Ns Ar host Ns / Ns Ar path ,
+laid out as for
+.Sx http ,
+with the content of the URL's newest capture at its plain name, and each
+older version that differs next to it as
+.Sm off
+.Ar name @ Ar timestamp . Ar ext ,
+.Sm on
+.Ar timestamp
+being when that content was first captured.
+Modification times are the original Last-Modified, or else the capture
+time.
+A later run fetches only captures that are new since.
+.Bl -tag -width Ds
+.It Fl wait Ar duration
+Wait
+.Ar duration
+between requests, 1s by default.
+.It Fl retries Ar n
+Try a request again up to
+.Ar n
+times, 8 by default, as for
+.Sx archiveorg .
+.It Fl retry-failed
+Try captures again that earlier runs gave up on: those the Wayback Machine
+refused, for example with status 403 or 404, and those that are truncated
+in the archive, whose playback broke off at the same point twice.
+.El
 .Sh QUEUE MANAGEMENT
 When running alongside the
 .Xr mirrord 1
@@ -599,11 +659,12 @@ The configuration file.
 The state that lets a later run continue is kept in
 .Ar destdir :
 .Bl -tag -width Ds
-.It Pa .httpmirror.db , .ftpmirror.db
-SQLite databases of every URL or file seen by
-.Sx http
+.It Pa .httpmirror.db , .ftpmirror.db , .wayback.db
+SQLite databases of every URL, file or capture seen by
+.Sx http ,
+.Sx ftp
 and
-.Sx ftp ,
+.Sx wayback ,
 and whether it is done.
 .It Pa .gphotos-index.json , .icloud-index.json
 The items already downloaded by
@@ -637,6 +698,13 @@ Mirror an archive.org item into the default
 from the configuration file:
 .Bd -literal -offset indent
 mirror https://archive.org/details/some-item
+.Ed
+.Pp
+Mirror every version the Wayback Machine has of a site's
+.Pa /standards/
+directory:
+.Bd -literal -offset indent
+mirror 'https://web.archive.org/web/*/https://www.sparc.com/standards/*' ~/mirror
 .Ed
 .Pp
 Mirror every file of a SourceForge project into

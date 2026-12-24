@@ -36,8 +36,9 @@ Or build it with Go: `go install github.com/rpajarola/mirrortools/cmd/mirror@lat
   See [`gphotos/README.md`](gphotos/README.md) for how to get cookies for
   it, including the Chrome DBSC quirk that can make them stop working
   within minutes.
-- `archiveorg/` — the Internet Archive backend (registers itself as
-  `archiveorg`). See [`archiveorg/README.md`](archiveorg/README.md).
+- `archiveorg/` — the Internet Archive backends: items (registers itself
+  as `archiveorg`) and the Wayback Machine (registers itself as
+  `wayback`). See [`archiveorg/README.md`](archiveorg/README.md).
 - `ftpmirror/` — the FTP backend (registers itself as `ftp`). See
   [`ftpmirror/README.md`](ftpmirror/README.md).
 - `git/` — the Git repository backend (registers itself as `git`). See
@@ -72,6 +73,7 @@ mirror [<method>] [flags] <source> [<destdir>]
 
 The method can be left out when the source says what it is:
 `https://archive.org/details/...` goes to `archiveorg`,
+`https://web.archive.org/web/...` to `wayback`,
 `https://groups.io/g/...` to `groupsio`,
 `https://sourceforge.net/projects/...` to `sourceforge`, `ftp://` and `ftps://` to `ftp`,
 `gopher://` to `gopher`, `rsync://` and `host::module` to `rsync`, Git

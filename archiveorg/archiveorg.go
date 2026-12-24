@@ -124,7 +124,7 @@ func get(ctx context.Context, c *http.Client, u string) (*http.Response, error) 
 		return resp, nil
 	}
 	resp.Body.Close()
-	err = fmt.Errorf("http %d", resp.StatusCode)
+	err = &statusError{code: resp.StatusCode}
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 		return nil, &retryableError{err: err, after: retryAfter(resp.Header.Get("Retry-After"), time.Now())}
 	}
@@ -234,6 +234,11 @@ func downloadFile(ctx context.Context, c *http.Client, srcURL, finalPath, wantMD
 	return os.Rename(tmpPath, finalPath)
 }
 
+// statusError is a request answered with a status other than 200 OK.
+type statusError struct{ code int }
+
+func (e *statusError) Error() string { return fmt.Sprintf("http %d", e.code) }
+
 // retryableError is a failure that may go away if the request is made
 // again later: after the server's Retry-After, if it sent one.
 type retryableError struct {
@@ -270,6 +275,7 @@ var (
 // pacer runs requests one after the other, at least wait apart, retrying
 // those that fail with a *retryableError.
 type pacer struct {
+	name    string // prefix of log messages; "archiveorg" if empty
 	wait    time.Duration
 	retries int
 	last    time.Time // when the previous request finished
@@ -294,7 +300,11 @@ func (p *pacer) do(ctx context.Context, what string, fn func() error) error {
 		if re.after > 0 {
 			delay = min(re.after, maxRetryDelay)
 		}
-		log.Printf("archiveorg: %s: %v; retrying in %v", what, err, delay)
+		name := p.name
+		if name == "" {
+			name = "archiveorg"
+		}
+		log.Printf("%s: %s: %v; retrying in %v", name, what, err, delay)
 		if err := sleep(ctx, delay); err != nil {
 			return err
 		}

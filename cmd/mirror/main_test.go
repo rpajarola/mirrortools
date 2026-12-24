@@ -18,6 +18,7 @@ func TestDetect(t *testing.T) {
 	for _, tc := range []struct{ args, method string }{
 		{"https://archive.org/details/some-item", "archiveorg"},
 		{"https://www.archive.org/download/some-item/file.zip", "archiveorg"},
+		{"https://web.archive.org/web/*/https://www.sparc.com/standards/*", "wayback"},
 		{"https://groups.io/g/somegroup", "groupsio"},
 		{"https://groups.io/g/somegroup/files/sub", "groupsio"},
 		{"https://sourceforge.net/projects/fsd-amoeba/", "sourceforge"},
