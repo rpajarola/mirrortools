@@ -129,7 +129,8 @@ CREATE TABLE IF NOT EXISTS urls (
 	status        INTEGER,                   -- last HTTP status
 	error         TEXT,
 	etag          TEXT,
-	last_modified TEXT
+	last_modified TEXT,
+	scope         TEXT                       -- the crawl (its scope URL) that queued it; NULL from before scopes were recorded
 );
 CREATE INDEX IF NOT EXISTS urls_state ON urls(state, id);
 CREATE TABLE IF NOT EXISTS meta (
@@ -302,11 +303,22 @@ func Mirror(ctx context.Context, source, destDir string, opts Options) error {
 		c.applyIgnorePatterns(ctx)
 	}
 
-	reset := `UPDATE urls SET state = 'pending' WHERE state = 'error' AND state != 'disabled'`
-	if opts.Update {
-		reset = `UPDATE urls SET state = 'pending' WHERE state != 'disabled'`
+	// Several crawls can share destDir (and so this database), e.g. every
+	// site mirrored into the default destdir: each only works on the URLs
+	// it queued itself. Rows from before that was recorded are claimed if
+	// they're in scope; out-of-scope requisites are claimed once a page
+	// links them again.
+	scope := c.scope.String()
+	if _, err := db.ExecContext(ctx,
+		`UPDATE urls SET scope = ? WHERE scope IS NULL AND substr(url, 1, length(?)) = ?`,
+		scope, scope, scope); err != nil {
+		return err
 	}
-	if _, err := db.ExecContext(ctx, reset); err != nil {
+	reset := `UPDATE urls SET state = 'pending' WHERE scope = ? AND state = 'error'`
+	if opts.Update {
+		reset = `UPDATE urls SET state = 'pending' WHERE scope = ? AND state != 'disabled'`
+	}
+	if _, err := db.ExecContext(ctx, reset, scope); err != nil {
 		return err
 	}
 	if err := c.enqueue(ctx, root, false); err != nil {
@@ -318,7 +330,7 @@ func Mirror(ctx context.Context, source, destDir string, opts Options) error {
 	}
 
 	var done int
-	db.QueryRowContext(ctx, `SELECT COUNT(*) FROM urls WHERE state = 'done'`).Scan(&done)
+	db.QueryRowContext(ctx, `SELECT COUNT(*) FROM urls WHERE scope = ? AND state = 'done'`, scope).Scan(&done)
 	log.Printf("http: %d requests this run, %d URLs done in total, %d errors", c.requests, done, c.errors)
 	if c.errors > 0 {
 		return fmt.Errorf("%d URLs failed, re-run to retry them", c.errors)
@@ -340,7 +352,25 @@ func openDB(dbPath string) (*sql.DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("initializing %s: %w", dbPath, err)
 	}
+	if !hasScopeColumn(db) {
+		if _, err := db.Exec(`ALTER TABLE urls ADD COLUMN scope TEXT`); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrating %s: %w", dbPath, err)
+		}
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS urls_scope_state ON urls(scope, state, id)`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("initializing %s: %w", dbPath, err)
+	}
 	return db, nil
+}
+
+// hasScopeColumn reports whether db's urls table records which crawl
+// queued each URL; databases from older versions don't.
+func hasScopeColumn(db *sql.DB) bool {
+	var n int
+	db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('urls') WHERE name = 'scope'`).Scan(&n)
+	return n > 0
 }
 
 // resolveStart follows source's redirects to find the URL the crawl
@@ -403,8 +433,8 @@ func (c *crawler) run(ctx context.Context) error {
 			requisite bool
 		)
 		err := c.db.QueryRowContext(ctx,
-			`SELECT id, url, requisite FROM urls WHERE state = 'pending' AND id > ? ORDER BY id LIMIT 1`,
-			lastID).Scan(&id, &raw, &requisite)
+			`SELECT id, url, requisite FROM urls WHERE scope = ? AND state = 'pending' AND id > ? ORDER BY id LIMIT 1`,
+			c.scope.String(), lastID).Scan(&id, &raw, &requisite)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -629,9 +659,10 @@ func (c *crawler) save(ctx context.Context, id int64, u *url.URL, resp *http.Res
 	return c.markDone(ctx, id, resp.StatusCode, resp.Header.Get("ETag"), lastMod)
 }
 
-// enqueue records u as to-be-fetched, unless it's a link (not a requisite)
-// leading out of scope. A URL already known keeps its state; one first seen
-// as a requisite and now as a link is upgraded to a link.
+// enqueue records u as to-be-fetched by this crawl, unless it's a link (not
+// a requisite) leading out of scope. A URL already known keeps its state
+// and owner (unless it has none yet); one first seen as a requisite and now
+// as a link is upgraded to a link.
 func (c *crawler) enqueue(ctx context.Context, u *url.URL, requisite bool) error {
 	if !requisite && !c.inScope(u) {
 		return nil
@@ -645,9 +676,9 @@ func (c *crawler) enqueue(ctx context.Context, u *url.URL, requisite bool) error
 		errStr = &msg
 	}
 	_, err := c.db.ExecContext(ctx,
-		`INSERT INTO urls(url, requisite, state, error) VALUES (?, ?, ?, ?)
-		 ON CONFLICT(url) DO UPDATE SET requisite = MIN(requisite, excluded.requisite)`,
-		raw, requisite, st, errStr)
+		`INSERT INTO urls(url, requisite, state, error, scope) VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT(url) DO UPDATE SET requisite = MIN(requisite, excluded.requisite), scope = COALESCE(scope, excluded.scope)`,
+		raw, requisite, st, errStr, c.scope.String())
 	return err
 }
 
@@ -1057,8 +1088,40 @@ func DBExists(destDir string) bool {
 	return err == nil && !fi.IsDir()
 }
 
-// GetTransferCounts returns summary counts of transfers by category.
-func GetTransferCounts(destDir string) (*TransferCounts, error) {
+// siteFilter returns an SQL condition (and its arguments) restricting urls
+// to those queued by crawls of site, a host optionally prefixed by a scheme,
+// matching either scheme and with or without "www.". Rows whose crawl
+// wasn't recorded are matched by their own URL. An empty site matches
+// everything.
+func siteFilter(db *sql.DB, site string) (string, []any) {
+	host := strings.TrimRight(strings.TrimSpace(site), "/")
+	if i := strings.Index(host, "://"); i >= 0 {
+		host = host[i+3:]
+	}
+	if i := strings.IndexByte(host, '/'); i >= 0 {
+		host = host[:i]
+	}
+	host = strings.TrimPrefix(strings.ToLower(host), "www.")
+	if host == "" {
+		return "1", nil
+	}
+	col := "url"
+	if hasScopeColumn(db) {
+		col = "COALESCE(scope, url)"
+	}
+	esc := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(host)
+	var conds []string
+	var args []any
+	for _, prefix := range []string{"http://", "https://", "http://www.", "https://www."} {
+		conds = append(conds, col+` LIKE ? ESCAPE '\'`)
+		args = append(args, prefix+esc+"/%")
+	}
+	return "(" + strings.Join(conds, " OR ") + ")", args
+}
+
+// GetTransferCounts returns summary counts of the transfers of site's
+// crawls (all of destDir's, if site is empty) by category.
+func GetTransferCounts(destDir, site string) (*TransferCounts, error) {
 	dbPath := filepath.Join(destDir, dbFileName)
 	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
 		return &TransferCounts{}, nil
@@ -1072,7 +1135,8 @@ func GetTransferCounts(destDir string) (*TransferCounts, error) {
 	_, _ = db.Exec("PRAGMA busy_timeout=5000;")
 
 	counts := &TransferCounts{}
-	rows, err := db.Query(`SELECT state, COUNT(*) FROM urls GROUP BY state`)
+	cond, args := siteFilter(db, site)
+	rows, err := db.Query(`SELECT state, COUNT(*) FROM urls WHERE `+cond+` GROUP BY state`, args...)
 	if err != nil {
 		return counts, err
 	}
@@ -1098,8 +1162,9 @@ func GetTransferCounts(destDir string) (*TransferCounts, error) {
 	return counts, rows.Err()
 }
 
-// ListTransfers queries transfers filtered by category and search term.
-func ListTransfers(destDir string, category string, search string, limit, offset int) ([]*Transfer, int, error) {
+// ListTransfers queries the transfers of site's crawls (all of destDir's,
+// if site is empty), filtered by category and search term.
+func ListTransfers(destDir, site, category, search string, limit, offset int) ([]*Transfer, int, error) {
 	dbPath := filepath.Join(destDir, dbFileName)
 	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
 		return []*Transfer{}, 0, nil
@@ -1112,8 +1177,8 @@ func ListTransfers(destDir string, category string, search string, limit, offset
 	db.SetMaxOpenConns(1)
 	_, _ = db.Exec("PRAGMA busy_timeout=5000;")
 
-	var conds []string
-	var args []any
+	cond, args := siteFilter(db, site)
+	conds := []string{cond}
 
 	switch strings.ToLower(category) {
 	case "retrieved", "done":

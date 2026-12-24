@@ -248,16 +248,18 @@ func TestServerSiteTransfersAndIgnoresEndpoints(t *testing.T) {
 			status INTEGER,
 			error TEXT,
 			etag TEXT,
-			last_modified TEXT
+			last_modified TEXT,
+			scope TEXT
 		);
 		CREATE TABLE ignored_patterns (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			pattern TEXT NOT NULL UNIQUE,
 			created_at DATETIME NOT NULL
 		);
-		INSERT INTO urls (url, requisite, state, status) VALUES ('https://mysite.com/pub/index.html', 0, 'done', 200);
-		INSERT INTO urls (url, requisite, state, status, error) VALUES ('http://deadhost.com/icon.ico', 1, 'error', 0, 'no such host');
+		INSERT INTO urls (url, requisite, state, status, scope) VALUES ('https://mysite.com/pub/index.html', 0, 'done', 200, 'https://mysite.com/pub/');
+		INSERT INTO urls (url, requisite, state, status, error, scope) VALUES ('http://deadhost.com/icon.ico', 1, 'error', 0, 'no such host', 'https://mysite.com/pub/');
 		INSERT INTO urls (url, requisite, state) VALUES ('https://mysite.com/pub/next.html', 0, 'pending');
+		INSERT INTO urls (url, requisite, state, status, scope) VALUES ('https://othersite.org/x.gif', 1, 'error', 500, 'https://othersite.org/');
 	`)
 	if err != nil {
 		t.Fatalf("populate .httpmirror.db: %v", err)

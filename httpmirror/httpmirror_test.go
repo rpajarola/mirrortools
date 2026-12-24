@@ -521,7 +521,7 @@ func TestMirrorRequisiteDeadHostCanBeDisabled(t *testing.T) {
 	}
 
 	// 2. Check transfer counts: should have 1 failed (the dead icon), some retrieved
-	counts, err := GetTransferCounts(destDir)
+	counts, err := GetTransferCounts(destDir, "")
 	if err != nil {
 		t.Fatalf("GetTransferCounts: %v", err)
 	}
@@ -533,7 +533,7 @@ func TestMirrorRequisiteDeadHostCanBeDisabled(t *testing.T) {
 	}
 
 	// 3. Inspect failed transfers
-	transfers, total, err := ListTransfers(destDir, "failed", "", 10, 0)
+	transfers, total, err := ListTransfers(destDir, "", "failed", "", 10, 0)
 	if err != nil {
 		t.Fatalf("ListTransfers: %v", err)
 	}
@@ -551,7 +551,7 @@ func TestMirrorRequisiteDeadHostCanBeDisabled(t *testing.T) {
 	}
 
 	// Counts should now show 0 failed, 1 disabled
-	counts, _ = GetTransferCounts(destDir)
+	counts, _ = GetTransferCounts(destDir, "")
 	if counts.Failed != 0 || counts.Disabled != 1 {
 		t.Fatalf("expected 0 failed, 1 disabled, got %+v", counts)
 	}
@@ -575,4 +575,76 @@ func TestMirrorRequisiteDeadHostCanBeDisabled(t *testing.T) {
 	if err := Mirror(context.Background(), srv.URL+"/pub/", destDir, Options{Update: true}); err != nil {
 		t.Fatalf("expected update run to succeed with ignored pattern, got %v", err)
 	}
+}
+
+// Crawls of different sites sharing a destDir (and so its database), as with
+// the default destdir, must each only fetch what they queued themselves.
+func TestMirrorSharedDestDirKeepsCrawlsApart(t *testing.T) {
+	cdn := newSite()
+	cdn.handle("/img.gif", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "down", http.StatusInternalServerError)
+	})
+	cdnSrv := httptest.NewServer(cdn)
+	defer cdnSrv.Close()
+
+	a := newSite()
+	a.handle("/a/", page(`<html><body><img src="`+cdnSrv.URL+`/img.gif"></body></html>`))
+	aSrv := httptest.NewServer(a)
+	defer aSrv.Close()
+
+	b := newSite()
+	b.handle("/b/", page(`<html><body>B</body></html>`))
+	bSrv := httptest.NewServer(b)
+	defer bSrv.Close()
+
+	destDir := t.TempDir()
+	if err := Mirror(context.Background(), aSrv.URL+"/a/", destDir, Options{}); err == nil {
+		t.Fatal("mirroring a: expected an error for the failing requisite")
+	}
+	tries := cdn.count("/img.gif")
+
+	runB := func(opts Options) {
+		t.Helper()
+		if err := Mirror(context.Background(), bSrv.URL+"/b/", destDir, opts); err != nil {
+			t.Fatalf("mirroring b: %v", err)
+		}
+		if n := cdn.count("/img.gif"); n != tries {
+			t.Fatalf("mirroring b fetched a's requisite (%d requests, want %d)", n, tries)
+		}
+	}
+	runB(Options{})
+	runB(Options{Update: true})
+
+	// The Web UI's per-site view shows only that site's crawls, including
+	// their out-of-scope requisites.
+	for _, tc := range []struct {
+		site          string
+		total, failed int
+	}{
+		{aSrv.URL, 2, 1},
+		{bSrv.URL, 1, 0},
+		{"", 3, 1},
+	} {
+		counts, err := GetTransferCounts(destDir, tc.site)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if counts.Total != tc.total || counts.Failed != tc.failed {
+			t.Errorf("GetTransferCounts(%q) = %+v, want total %d, failed %d", tc.site, counts, tc.total, tc.failed)
+		}
+		if _, total, _ := ListTransfers(destDir, tc.site, "", "", 10, 0); total != tc.total {
+			t.Errorf("ListTransfers(%q) total = %d, want %d", tc.site, total, tc.total)
+		}
+	}
+
+	// Rows from before crawls were recorded: b claims only its own.
+	db, err := openDB(filepath.Join(destDir, dbFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE urls SET scope = NULL, state = 'pending'`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	runB(Options{})
 }

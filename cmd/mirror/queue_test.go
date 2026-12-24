@@ -212,7 +212,8 @@ func TestCLIQueueTransfersAndIgnores(t *testing.T) {
 			error TEXT,
 			etag TEXT,
 			last_modified TEXT,
-			path TEXT
+			path TEXT,
+			scope TEXT
 		);
 		CREATE TABLE ignored_patterns (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -220,7 +221,8 @@ func TestCLIQueueTransfersAndIgnores(t *testing.T) {
 			created_at DATETIME NOT NULL
 		);
 		INSERT INTO urls (url, requisite, state, status) VALUES ('https://example.com/index.html', 0, 'done', 200);
-		INSERT INTO urls (url, requisite, state, status, error) VALUES ('https://deadhost.com/icon.png', 1, 'error', 0, 'connection refused');
+		UPDATE urls SET scope = 'https://example.com/';
+		INSERT INTO urls (url, requisite, state, status, error, scope) VALUES ('https://deadhost.com/icon.png', 1, 'error', 0, 'connection refused', 'https://example.com/');
 	`)
 	db.Close()
 	if err != nil {

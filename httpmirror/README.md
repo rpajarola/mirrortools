@@ -57,6 +57,14 @@ discovered URL is recorded along with whether it's done, so an interrupted
 run picks up where it stopped. By default a re-run doesn't touch anything
 already mirrored and makes no requests at all if nothing is left to do.
 
+Several sites can be mirrored into the same destdir (such as the default
+one) and so share the database: each URL is recorded with the crawl that
+queued it, and a run, `-update` included, only works on its own crawl's
+URLs. Databases from older versions have no such record: a run claims the
+old URLs under its start directory right away, and out-of-scope requisites
+(images, stylesheets on other hosts) once one of its pages links them again,
+e.g. on the next `-update`. Until then they're left alone.
+
 A URL that fails transiently (network error, `408`, `429`, `5xx`) is retried
 up to 3 times with backoff. If it still fails, it's recorded as an error,
 the run carries on, Mirror exits with an error at the end, and the next run

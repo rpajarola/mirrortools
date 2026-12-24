@@ -82,11 +82,11 @@ func (s *Server) handleGetSiteTransfers(w http.ResponseWriter, r *http.Request) 
 
 	if httpmirror.DBExists(siteInfo.DestDir) {
 		resp.HasCrawlerDB = true
-		counts, err := httpmirror.GetTransferCounts(siteInfo.DestDir)
+		counts, err := httpmirror.GetTransferCounts(siteInfo.DestDir, siteInfo.Site)
 		if err == nil && counts != nil {
 			resp.Counts = *counts
 		}
-		transfers, total, err := httpmirror.ListTransfers(siteInfo.DestDir, category, search, limit, offset)
+		transfers, total, err := httpmirror.ListTransfers(siteInfo.DestDir, siteInfo.Site, category, search, limit, offset)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
